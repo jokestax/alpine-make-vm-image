@@ -197,6 +197,19 @@ if [ "$ABI" -lt 203 ]; then
 fi
 echo "=== Kernel $ACTIVE_KERNEL OK ==="
 
+# full-upgrade installs the new kernel alongside the cloud image's original one.
+# Purge every other kernel so the image ships only $ACTIVE_KERNEL (saves space, and
+# keeps the pre-203 kernel vulnerable to CVE-2026-98432 out of the image and GRUB).
+KVER="${ACTIVE_KERNEL%-generic}"
+OLD_KERNEL_PKGS=$(dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' \
+    'linux-image-[0-9]*' 'linux-modules-[0-9]*' 'linux-modules-extra-[0-9]*' 'linux-headers-[0-9]*' 2>/dev/null \
+    | awk -v k="$KVER" '$2 ~ /^ii/ && index($1, k) == 0 {print $1}')
+if [ -n "$OLD_KERNEL_PKGS" ]; then
+    echo "=== Removing old kernels: $(echo $OLD_KERNEL_PKGS) ==="
+    apt-get purge -y $OLD_KERNEL_PKGS
+fi
+apt-get clean
+
 echo "=== Installing packages ==="
 apt-get install -y \
     curl wget htop sudo \
@@ -546,14 +559,19 @@ UUID=${ROOT_UUID} / ext4 defaults 0 1
 EOF
 fi
 
-# Rebuild initramfs to detect devices properly
-update-initramfs -u -k all
-
 echo "=== Cleaning up ==="
+# Free the apt cache *before* building the initramfs; it used to run after and the
+# initramfs build hit "No space left on device".
 apt-get autoremove -y
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 rm -rf /tmp/*
+
+echo "=== Disk space before initramfs ==="
+df -h /
+
+# Rebuild initramfs to detect devices properly (only the kernel the image ships)
+update-initramfs -u -k "$ACTIVE_KERNEL"
 
 # Reset machine ID
 truncate -s 0 /etc/machine-id
